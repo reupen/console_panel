@@ -7,14 +7,16 @@
  * keyboard input
  *
  * It demonstrates the following relevant techniques:
- * - Subclassing the child control (using a helper function from another
- *   library) to process keyboard shortcuts
- * - Setting the font and colours of the child window
+ * - Using a windowless rich edit control
+ * - Setting the font and colours of the control
  * - Keeping a list of active windows and updating them from a callback
  *   (in this case designed such that the callback may come from any thread)
  */
 
+#include "pch.h"
+
 #include "main.h"
+#include "constants.h"
 
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;
@@ -26,8 +28,7 @@ DECLARE_COMPONENT_VERSION("Console panel", console_panel::version,
 
 );
 
-constexpr auto IDC_EDIT = 1001;
-constexpr auto MSG_UPDATE = WM_USER + 2;
+constexpr auto CP_UTF16 = 1200;
 constexpr auto ID_TIMER = 667;
 
 /** \brief The maximum number of message we cache/display */
@@ -42,34 +43,20 @@ cfg_int cfg_last_timestamp_mode(GUID{0x83b57f5c, 0xa325, 0x49f5, {0x9f, 0x56, 0x
 cfg_bool cfg_last_hide_trailing_newline(
     {0x5db0b4d6, 0xf429, 0x4fc5, {0xb9, 0x1d, 0x29, 0x8e, 0xf3, 0x34, 0x75, 0x16}}, true);
 
-constexpr GUID console_font_id = {0x26059feb, 0x488b, 0x4ce1, {0x82, 0x4e, 0x4d, 0xf1, 0x13, 0xb4, 0x55, 0x8e}};
-
-constexpr GUID console_colours_client_id
-    = {0x9d814898, 0x0db4, 0x4591, {0xa7, 0xaa, 0x4e, 0x94, 0xdd, 0x07, 0xb3, 0x87}};
-
 constexpr auto current_config_version = 0;
 
 void ConsoleWindow::s_update_all_fonts()
 {
-    const auto old_font = std::move(s_font);
-    s_font.reset(cui::fonts::helper(console_font_id).get_font());
-
     for (auto&& window : s_windows) {
-        if (const HWND wnd = window->m_wnd_edit) {
-            SetWindowFont(wnd, s_font.get(), TRUE);
-        }
+        window->update_text_services_char_format();
     }
 }
 
 void ConsoleWindow::s_update_colours()
 {
-    s_background_brush.reset(
-        CreateSolidBrush(cui::colours::helper(console_colours_client_id).get_colour(cui::colours::colour_background)));
-
     for (auto&& window : s_windows) {
-        const HWND wnd = window->m_wnd_edit;
-        if (wnd)
-            RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE);
+        if (window->get_wnd())
+            RedrawWindow(window->get_wnd(), nullptr, nullptr, RDW_INVALIDATE);
     }
 }
 
@@ -85,19 +72,12 @@ void ConsoleWindow::set_edge_style(EdgeStyle edge_style)
     m_edge_style = edge_style;
     cfg_last_edge_style = static_cast<int32_t>(edge_style);
 
-    const auto flags = get_edit_ex_styles();
+    const auto flags = get_ex_styles();
 
-    if (m_wnd_edit) {
-        SetWindowLongPtr(m_wnd_edit, GWL_EXSTYLE, flags);
-        SetWindowPos(m_wnd_edit, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    if (get_wnd()) {
+        SetWindowLongPtr(get_wnd(), GWL_EXSTYLE, flags);
+        SetWindowPos(get_wnd(), nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     }
-}
-
-void ConsoleWindow::set_hide_trailing_newline(bool hide_trailing_newline)
-{
-    cfg_last_hide_trailing_newline = m_hide_trailing_newline = hide_trailing_newline;
-
-    update_content_throttled();
 }
 
 void ConsoleWindow::set_timestamp_mode(TimestampMode mode)
@@ -156,18 +136,40 @@ void ConsoleWindow::s_on_message_received(std::string_view text)
 
 void ConsoleWindow::copy() const
 {
-    DWORD start{};
-    DWORD end{};
-    SendMessage(m_wnd_edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    if (!m_text_services)
+        return;
 
-    const auto has_selection = start != end;
+    CHARRANGE selection{};
+    LOG_IF_FAILED(m_text_services->TxSendMessage(EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&selection), nullptr));
+
+    const auto has_selection = selection.cpMin != selection.cpMax;
 
     if (has_selection) {
-        SendMessage(m_wnd_edit, WM_COPY, NULL, NULL);
-    } else {
-        const auto text = uGetWindowText(m_wnd_edit);
-        uih::set_clipboard_text(text.get_ptr());
+        LOG_IF_FAILED(m_text_services->TxSendMessage(WM_COPY, 0, 0, nullptr));
+        return;
     }
+
+    GETTEXTLENGTHEX gtl{};
+    gtl.flags = GTL_NUMCHARS | GTL_CLOSE | GTL_USECRLF;
+    gtl.codepage = CP_UTF16;
+
+    LRESULT text_length{};
+    LOG_IF_FAILED(m_text_services->TxSendMessage(EM_GETTEXTLENGTHEX, reinterpret_cast<WPARAM>(&gtl), 0, &text_length));
+
+    if (text_length <= 0)
+        return;
+
+    std::vector<wchar_t> buffer(text_length + 1);
+    GETTEXTEX gt{};
+    gt.cb = gsl::narrow<DWORD>(text_length * sizeof(wchar_t));
+    gt.flags = GT_DEFAULT | GT_USECRLF;
+    gt.codepage = CP_UTF16;
+
+    if (FAILED(LOG_IF_FAILED(m_text_services->TxSendMessage(
+            EM_GETTEXTEX, reinterpret_cast<WPARAM>(&gt), reinterpret_cast<LPARAM>(buffer.data()), nullptr))))
+        return;
+
+    uih::set_clipboard_data<const wchar_t>(CF_UNICODETEXT, {buffer.data(), buffer.size()}, get_wnd());
 }
 
 void ConsoleWindow::s_clear()
@@ -180,6 +182,100 @@ void ConsoleWindow::s_clear()
     /** Post a notification to all instances of the panel to update their display */
     for (auto&& wnd : s_notify_list) {
         PostMessage(wnd, MSG_UPDATE, 0, 0);
+    }
+}
+
+void ConsoleWindow::initialize_text_services()
+{
+    m_msftedit_module.reset(LoadLibrary(L"msftedit.dll"));
+
+    if (!m_msftedit_module)
+        return;
+
+    const auto create_text_services = GetProcAddressByFunctionDeclaration(m_msftedit_module.get(), CreateTextServices);
+    m_shutdown_text_services = GetProcAddressByFunctionDeclaration(m_msftedit_module.get(), ShutdownTextServices);
+
+    const auto iid_itexthost = reinterpret_cast<IID*>(GetProcAddress(m_msftedit_module.get(), "IID_ITextHost"));
+    const auto iid_itexthost2 = reinterpret_cast<IID*>(GetProcAddress(m_msftedit_module.get(), "IID_ITextHost2"));
+
+    if (!create_text_services || !m_shutdown_text_services || !iid_itexthost)
+        return;
+
+    m_text_host = create_text_host(
+        get_wnd(), *iid_itexthost, iid_itexthost2 ? std::make_optional(*iid_itexthost2) : std::nullopt);
+
+    wil::com_ptr<IUnknown> text_services;
+
+    if (FAILED(LOG_IF_FAILED(create_text_services(nullptr, m_text_host.get(), &text_services))))
+        return;
+
+    const auto iid_itextservices = reinterpret_cast<IID*>(GetProcAddress(m_msftedit_module.get(), "IID_ITextServices"));
+
+    if (!iid_itextservices)
+        return;
+
+    if (!text_services.try_query_to(*iid_itextservices, m_text_services.put_void()))
+        return;
+
+    LOG_IF_FAILED(m_text_services->OnTxInPlaceActivate(nullptr));
+    LOG_IF_FAILED(m_text_services->OnTxUIActivate());
+
+    update_text_services_char_format();
+}
+
+void ConsoleWindow::update_text_services_char_format()
+{
+    if (!m_text_services)
+        return;
+
+    CHARFORMAT2W cf{};
+    cf.cbSize = sizeof(cf);
+    cf.dwMask = CFM_FACE | CFM_SIZE | CFM_WEIGHT | CFM_ITALIC;
+
+    const auto font = cui::fonts::get_font(console_font_id);
+    const auto log_font = cui::fonts::get_log_font_with_fallback(console_font_id);
+
+    wcscpy_s(cf.szFaceName, log_font.lfFaceName);
+    cf.wWeight = static_cast<WORD>(font ? font->weight() : log_font.lfWeight);
+    const auto is_italic = font ? font->style() == DWRITE_FONT_STYLE_ITALIC : log_font.lfItalic;
+    cf.dwEffects = is_italic ? CFE_ITALIC : 0;
+    cf.yHeight
+        = font ? std::lround(font->size() * 15.0f) : MulDiv(-log_font.lfHeight, 1440, uih::get_system_dpi_cached().cy);
+
+    LOG_IF_FAILED(m_text_services->TxSendMessage(EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf), nullptr));
+}
+
+void ConsoleWindow::set_page_size()
+{
+    if (!m_text_services || !m_text_host)
+        return;
+
+    LONG page_size{};
+    if (SUCCEEDED(LOG_IF_FAILED(m_text_services->TxGetVScroll(nullptr, nullptr, nullptr, &page_size, nullptr)))) {
+        m_text_host->set_page_size(SB_VERT, page_size);
+    }
+
+    if (SUCCEEDED(LOG_IF_FAILED(m_text_services->TxGetHScroll(nullptr, nullptr, nullptr, &page_size, nullptr)))) {
+        m_text_host->set_page_size(SB_HORZ, page_size);
+    }
+}
+
+void ConsoleWindow::sync_scroll_position()
+{
+    SCROLLINFO vert_si{sizeof(vert_si), SIF_POS};
+    SCROLLINFO horz_si{sizeof(horz_si), SIF_POS};
+
+    GetScrollInfo(get_wnd(), SB_VERT, &vert_si);
+    GetScrollInfo(get_wnd(), SB_HORZ, &horz_si);
+
+    POINT pt{};
+    LRESULT result{};
+    LOG_IF_FAILED(m_text_services->TxSendMessage(EM_GETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&pt), &result));
+
+    if (pt.x != horz_si.nPos || pt.y != vert_si.nPos) {
+        pt.x = horz_si.nPos;
+        pt.y = vert_si.nPos;
+        LOG_IF_FAILED(m_text_services->TxSendMessage(EM_SETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&pt), &result));
     }
 }
 
@@ -200,15 +296,16 @@ void ConsoleWindow::set_config(stream_reader* reader, t_size p_size, abort_callb
         return;
     }
 
-    if (version <= current_config_version) {
-        m_edge_style = static_cast<EdgeStyle>(reader->read_lendian_t<int32_t>(abort));
+    if (version > current_config_version)
+        return;
 
-        // Gracefully handle newer fields that won't have been written by old versions of the panel
-        try {
-            m_hide_trailing_newline = reader->read_object_t<bool>(abort);
-            m_timestamp_mode = static_cast<TimestampMode>(reader->read_lendian_t<int32_t>(abort));
-        } catch (const exception_io_data_truncation&) {
-        }
+    m_edge_style = static_cast<EdgeStyle>(reader->read_lendian_t<int32_t>(abort));
+
+    // Gracefully handle newer fields that won't have been written by old versions of the panel
+    try {
+        m_hide_trailing_newline = reader->read_object_t<bool>(abort);
+        m_timestamp_mode = static_cast<TimestampMode>(reader->read_lendian_t<int32_t>(abort));
+    } catch (const exception_io_data_truncation&) {
     }
 }
 
@@ -286,13 +383,9 @@ void ConsoleWindow::get_menu_items(uie::menu_hook_t& p_hook)
 {
     p_hook.add_node(new TimestampModeMenuNode(this));
     p_hook.add_node(new EdgeStyleMenuNode(this));
-    p_hook.add_node(
-        new uie::simple_command_menu_node("Hide trailing newline", "Toggles visibility of the trailing newline.",
-            get_hide_trailing_newline() ? uie::menu_node_t::state_checked : 0,
-            [this, self = ptr{this}] { set_hide_trailing_newline(!get_hide_trailing_newline()); }));
 }
 
-long ConsoleWindow::get_edit_ex_styles() const
+long ConsoleWindow::get_ex_styles() const
 {
     if (m_edge_style == EdgeStyle::Sunken)
         return WS_EX_CLIENTEDGE;
@@ -305,6 +398,9 @@ long ConsoleWindow::get_edit_ex_styles() const
 
 void ConsoleWindow::update_content()
 {
+    if (!m_text_services)
+        return;
+
     const std::locale locale("");
 
     std::scoped_lock _(s_mutex);
@@ -327,13 +423,19 @@ void ConsoleWindow::update_content()
         else
             fmt::format_to(std::back_inserter(buffer), locale, L"[{:L%X}] {}", local_time, iter->m_message);
 
-        if (!m_hide_trailing_newline || std::next(iter) != s_messages.end())
+        if (std::next(iter) != s_messages.end())
             buffer.append(L"\r\n"sv);
     }
 
-    SetWindowText(m_wnd_edit, buffer.c_str());
-    const int len = Edit_GetLineCount(m_wnd_edit);
-    Edit_Scroll(m_wnd_edit, len, 0);
+    SETTEXTEX st{};
+    st.flags = ST_DEFAULT | ST_UNICODE;
+    st.codepage = CP_UTF16;
+
+    LOG_IF_FAILED(m_text_services->TxSendMessage(
+        EM_SETTEXTEX, reinterpret_cast<WPARAM>(&st), reinterpret_cast<LPARAM>(buffer.c_str()), nullptr));
+
+    LOG_IF_FAILED(m_text_services->TxSendMessage(WM_VSCROLL, SB_BOTTOM, 0, nullptr));
+
     m_last_update_time_point = std::chrono::steady_clock::now();
 }
 
@@ -348,9 +450,12 @@ void ConsoleWindow::update_content_throttled() noexcept
     if (time_since_last_update < 250ms) {
         const auto ms_since_last_update
             = std::chrono::duration_cast<std::chrono::milliseconds>((now - m_last_update_time_point)).count();
-        SetTimer(get_wnd(), ID_TIMER, 250 - gsl::narrow<uint32_t>(ms_since_last_update), nullptr);
-        m_timer_active = true;
-    } else
+
+        if (SetTimer(get_wnd(), ID_TIMER, 250 - gsl::narrow<uint32_t>(ms_since_last_update), nullptr) != 0)
+            m_timer_active = true;
+    }
+
+    if (!m_timer_active)
         update_content();
 }
 
@@ -370,36 +475,23 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
             s_notify_list.emplace_back(wnd);
         }
 
-        const auto edit_ex_styles = get_edit_ex_styles();
+        const auto ex_styles = get_ex_styles();
+        SetWindowLongPtr(wnd, GWL_EXSTYLE, ex_styles);
 
-        /** Create our edit window */
-        m_wnd_edit = CreateWindowEx(edit_ex_styles, WC_EDIT, _T(""),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOVSCROLL | WS_VSCROLL | ES_READONLY | ES_MULTILINE, 0, 0, 0, 0,
-            wnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EDIT)), core_api::get_my_instance(), nullptr);
+        initialize_text_services();
 
-        if (m_wnd_edit) {
-            set_window_theme();
+        GetClientRect(wnd, &m_client_rect);
 
-            if (s_font) {
-                SetWindowFont(m_wnd_edit, s_font.get(), FALSE);
-            } else {
-                /** First window - create the font handle */
-                s_update_all_fonts();
-            }
-
-            if (!s_background_brush)
-                s_update_colours();
-
-            uih::enhance_edit_control(m_wnd_edit);
-            uih::subclass_window_and_paint_with_buffering(m_wnd_edit);
-            uih::subclass_window(
-                m_wnd_edit, [this](auto wnd_proc, auto wnd, auto msg, auto wp, auto lp) -> std::optional<LRESULT> {
-                    return handle_edit_message(wnd_proc, wnd, msg, wp, lp);
-                });
-
-            SendMessage(wnd, MSG_UPDATE, 0, 0);
+        if (m_text_services) {
+            LOG_IF_FAILED(m_text_services->OnTxPropertyBitsChange(
+                TXTBIT_CLIENTRECTCHANGE | TXTBIT_EXTENTCHANGE, TXTBIT_CLIENTRECTCHANGE | TXTBIT_EXTENTCHANGE));
         }
-        break;
+
+        set_window_theme();
+        set_page_size();
+
+        SendMessage(wnd, MSG_UPDATE, 0, 0);
+        return 0;
     }
     case WM_TIMER:
         if (wp == ID_TIMER) {
@@ -409,59 +501,82 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         break;
-    /** Update the edit window's text */
     case MSG_UPDATE:
         update_content_throttled();
-        break;
-    case WM_SIZE:
-        /** Reposition the edit window. */
-        SetWindowPos(m_wnd_edit, nullptr, 0, 0, LOWORD(lp), HIWORD(lp), SWP_NOZORDER);
-        break;
-    case WM_CTLCOLORSTATIC: {
-        const auto dc = reinterpret_cast<HDC>(wp);
+        return 0;
+    case MSG_SYNC_SCROLL_POS:
+        sync_scroll_position();
+        return 0;
+    case WM_SIZE: {
+        GetClientRect(wnd, &m_client_rect);
 
-        cui::colours::helper helper(console_colours_client_id);
+        RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE);
 
-        SetTextColor(dc, helper.get_colour(cui::colours::colour_text));
-        SetBkColor(dc, helper.get_colour(cui::colours::colour_background));
+        if (!m_text_services)
+            return 0;
 
-        return reinterpret_cast<LRESULT>(s_background_brush.get());
+        LOG_IF_FAILED(m_text_services->OnTxPropertyBitsChange(
+            TXTBIT_CLIENTRECTCHANGE | TXTBIT_EXTENTCHANGE, TXTBIT_CLIENTRECTCHANGE | TXTBIT_EXTENTCHANGE));
+
+        set_page_size();
+        sync_scroll_position();
+
+        return 0;
     }
+    case WM_MOUSEACTIVATE:
+        return MA_ACTIVATE;
+    case WM_SETFOCUS:
+        RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE);
+        break;
+    case WM_KILLFOCUS:
+        RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE);
+        break;
     case WM_ERASEBKGND:
         return FALSE;
-    case WM_CLOSE:
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        auto dc = wil::BeginPaint(wnd, &ps);
+        uih::BufferedDC buffered_dc(dc.get(), ps.rcPaint);
+
+        const auto _ = wil::SelectObject(buffered_dc.get(), GetStockObject(DC_BRUSH));
+        const cui::colours::helper colours(console_colours_client_id);
+        SetDCBrushColor(buffered_dc.get(), colours.get_colour(cui::colours::colour_background));
+        PatBlt(buffered_dc.get(), ps.rcPaint.left, ps.rcPaint.top, wil::rect_width(ps.rcPaint),
+            wil::rect_height(ps.rcPaint), PATCOPY);
+
+        if (m_text_services) {
+            RECTL rc_draw{m_client_rect.left, m_client_rect.top, m_client_rect.right, m_client_rect.bottom};
+            LOG_IF_FAILED(m_text_services->TxDraw(DVASPECT_CONTENT, 0, nullptr, nullptr, buffered_dc.get(), nullptr,
+                &rc_draw, nullptr, &ps.rcPaint, nullptr, 0, TXTVIEW_ACTIVE));
+        }
+
         return 0;
-    case WM_DESTROY:
-        m_wnd_edit = nullptr;
-        std::erase(s_windows, this);
-
-        {
-            std::scoped_lock _(s_mutex);
-            std::erase(s_notify_list, wnd);
-        }
-        break;
-    case WM_NCDESTROY:
-        if (s_windows.empty()) {
-            s_font.reset();
-            s_background_brush.reset();
-        }
-        break;
     }
-    return DefWindowProc(wnd, msg, wp, lp);
-}
+    case WM_SETCURSOR:
+        if (LOWORD(lp) != HTCLIENT)
+            break;
 
-std::optional<LRESULT> ConsoleWindow::handle_edit_message(WNDPROC wnd_proc, HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
-{
-    switch (msg) {
+        if (m_text_services) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            ScreenToClient(wnd, &pt);
+            LOG_IF_FAILED(m_text_services->OnTxSetCursor(
+                DVASPECT_CONTENT, -1, nullptr, nullptr, nullptr, nullptr, nullptr, pt.x, pt.y));
+            return 0;
+        }
+
+        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+        return 0;
+    case WM_MOUSEWHEEL:
+        if (wp & MK_CONTROL)
+            return 0;
+        break;
     case WM_KEYDOWN:
-        /**
-         * It's possible to assign right, left, up and down keys to keyboard shortcuts. But we would rather
-         * let the edit control process those.
-         */
         if (get_host()->get_keyboard_shortcuts_enabled() && wp != VK_LEFT && wp != VK_RIGHT && wp != VK_UP
             && wp != VK_DOWN && g_process_keydown_keyboard_shortcuts(wp)) {
             return 0;
         }
+
         if (wp == VK_TAB) {
             g_on_tab(wnd);
             return 0;
@@ -472,20 +587,16 @@ std::optional<LRESULT> ConsoleWindow::handle_edit_message(WNDPROC wnd_proc, HWND
             return 0;
         break;
     case WM_CONTEXTMENU: {
-        if (wnd != reinterpret_cast<HWND>(wp))
-            break;
-
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         const auto from_keyboard = pt.x == -1 && pt.y == -1;
 
-        if (!from_keyboard && SendMessage(m_wnd_edit, WM_NCHITTEST, 0, lp) != HTCLIENT)
+        if (!from_keyboard && DefWindowProc(wnd, WM_NCHITTEST, 0, lp) != HTCLIENT)
             break;
 
         if (from_keyboard) {
-            RECT rc;
-            GetRelativeRect(wnd, HWND_DESKTOP, &rc);
-            pt.x = rc.left + (rc.right - rc.left) / 2;
-            pt.y = rc.top + (rc.bottom - rc.top) / 2;
+            pt.x = m_client_rect.left + (m_client_rect.right - m_client_rect.left) / 2;
+            pt.y = m_client_rect.top + (m_client_rect.bottom - m_client_rect.top) / 2;
+            ClientToScreen(wnd, &pt);
         }
 
         uih::Menu menu;
@@ -517,8 +628,6 @@ std::optional<LRESULT> ConsoleWindow::handle_edit_message(WNDPROC wnd_proc, HWND
             {.is_radio_checked = m_edge_style == EdgeStyle::Grey});
 
         menu.append_submenu(std::move(edge_style_submenu), L"Edge style");
-        menu.append_command(command_collector.add([this] { set_hide_trailing_newline(!m_hide_trailing_newline); }),
-            L"Hide trailing newline", {.is_checked = m_hide_trailing_newline});
 
         menu_helpers::win32_auto_mnemonics(menu.get());
 
@@ -528,16 +637,37 @@ std::optional<LRESULT> ConsoleWindow::handle_edit_message(WNDPROC wnd_proc, HWND
 
         return 0;
     }
+    case WM_CLOSE:
+        return 0;
+    case WM_DESTROY:
+        if (m_text_services) {
+            LOG_IF_FAILED(m_shutdown_text_services(m_text_services.detach()));
+        }
+        m_text_host.reset();
+        s_windows.erase(std::remove(s_windows.begin(), s_windows.end(), this), s_windows.end());
+
+        {
+            std::scoped_lock<std::mutex> _(s_mutex);
+            s_notify_list.erase(std::remove(s_notify_list.begin(), s_notify_list.end(), wnd), s_notify_list.end());
+        }
+        return 0;
+    case WM_NCDESTROY:
+        return 0;
     }
-    return {};
+
+    if (m_text_services) {
+        HRESULT hr{};
+        if (LRESULT result{}; SUCCEEDED(hr = m_text_services->TxSendMessage(msg, wp, lp, &result)) && hr != S_FALSE)
+            return result;
+    }
+
+    return DefWindowProc(wnd, msg, wp, lp);
 }
 
 void ConsoleWindow::set_window_theme() const
 {
-    if (!m_wnd_edit)
-        return;
-
-    SetWindowTheme(m_wnd_edit, cui::colours::is_dark_mode_active() ? L"DarkMode_Explorer" : nullptr, nullptr);
+    if (get_wnd())
+        SetWindowTheme(get_wnd(), cui::colours::is_dark_mode_active() ? L"DarkMode_Explorer" : nullptr, nullptr);
 }
 
 static uie::window_factory<ConsoleWindow> console_window_factory;
@@ -578,7 +708,10 @@ public:
 
     uint32_t get_supported_colours() const override
     {
-        return cui::colours::colour_flag_background | cui::colours::colour_flag_text;
+        return cui::colours::colour_flag_background | cui::colours::colour_flag_text
+            | cui::colours::colour_flag_selection_background | cui::colours::colour_flag_selection_text
+            | cui::colours::colour_flag_inactive_selection_background
+            | cui::colours::colour_flag_inactive_selection_text;
     }
 
     uint32_t get_supported_bools() const override { return cui::colours::bool_flag_dark_mode_enabled; }
