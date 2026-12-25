@@ -1,0 +1,397 @@
+#include "pch.h"
+
+#include "constants.h"
+#include "text_host.h"
+
+#include "main.h"
+
+TextHost::TextHost(HWND wnd, IID iid_itexthost, std::optional<IID> iid_itexthost2)
+    : m_wnd(wnd)
+    , m_ref_count(1)
+    , m_iid_itexthost(iid_itexthost)
+    , m_iid_itexthost2(iid_itexthost2)
+{
+}
+
+HRESULT STDMETHODCALLTYPE TextHost::QueryInterface(const IID& riid, void** ppvObject)
+{
+    if (riid == IID_IUnknown || riid == m_iid_itexthost || (m_iid_itexthost2 && riid == *m_iid_itexthost2)) {
+        *ppvObject = this;
+        AddRef();
+        return S_OK;
+    }
+
+    *ppvObject = nullptr;
+    return E_NOINTERFACE;
+}
+
+ULONG STDMETHODCALLTYPE TextHost::AddRef()
+{
+    return ++m_ref_count;
+}
+
+ULONG STDMETHODCALLTYPE TextHost::Release()
+{
+    const auto count = --m_ref_count;
+
+    if (count == 0)
+        delete this;
+
+    return count;
+}
+
+HDC TextHost::TxGetDC()
+{
+    return GetDC(m_wnd);
+}
+
+INT TextHost::TxReleaseDC(HDC hdc)
+{
+    return ReleaseDC(m_wnd, hdc);
+}
+
+BOOL TextHost::TxShowScrollBar(INT fnBar, BOOL fShow)
+{
+    const auto result = ShowScrollBar(m_wnd, fnBar, fShow);
+
+    if (result) {
+        if (fnBar == SB_HORZ)
+            m_horizontal_scroll_bar_state.is_shown = fShow;
+
+        if (fnBar == SB_VERT)
+            m_vertical_scroll_bar_state.is_shown = fShow;
+    }
+
+    return result;
+}
+
+BOOL TextHost::TxEnableScrollBar(INT fuSBFlags, INT fuArrowflags)
+{
+    return EnableScrollBar(m_wnd, fuSBFlags, fuArrowflags);
+}
+
+BOOL TextHost::TxSetScrollRange(INT fnBar, LONG nMinPos, INT nMaxPos, BOOL fRedraw)
+{
+    auto& state = (fnBar == SB_HORZ) ? m_horizontal_scroll_bar_state : m_vertical_scroll_bar_state;
+
+    SCROLLINFO si{};
+    si.cbSize = sizeof(SCROLLINFO);
+    si.fMask = SIF_RANGE | SIF_PAGE;
+    si.nPage = state.page_size;
+    si.nMin = nMinPos;
+    si.nMax = nMaxPos;
+    SetScrollInfo(m_wnd, fnBar, &si, fRedraw);
+
+    return TRUE;
+}
+
+BOOL TextHost::TxSetScrollPos(INT fnBar, INT nPos, BOOL fRedraw)
+{
+    SCROLLINFO si{};
+    si.cbSize = sizeof(SCROLLINFO);
+    si.fMask = SIF_POS;
+    si.nPos = nPos;
+    const auto new_pos = SetScrollInfo(m_wnd, fnBar, &si, fRedraw);
+
+    if (new_pos != si.nPos && !m_in_sync_scroll_pos) {
+        m_in_sync_scroll_pos = true;
+        SendMessage(m_wnd, MSG_SYNC_SCROLL_POS, fnBar, nPos);
+        m_in_sync_scroll_pos = false;
+    }
+
+    return TRUE;
+}
+
+void TextHost::TxInvalidateRect(LPCRECT prc, BOOL fMode)
+{
+    InvalidateRect(m_wnd, prc, fMode);
+}
+
+void TextHost::TxViewChange(BOOL fUpdate)
+{
+    if (fUpdate) {
+        UpdateWindow(m_wnd);
+    }
+}
+
+BOOL TextHost::TxCreateCaret(HBITMAP hbmp, INT xWidth, INT yHeight)
+{
+    return CreateCaret(m_wnd, hbmp, xWidth, yHeight);
+}
+
+BOOL TextHost::TxShowCaret(BOOL fShow)
+{
+    return fShow ? ShowCaret(m_wnd) : HideCaret(m_wnd);
+}
+
+BOOL TextHost::TxSetCaretPos(INT x, INT y)
+{
+    return SetCaretPos(x, y);
+}
+
+BOOL TextHost::TxSetTimer(UINT idTimer, UINT uTimeout)
+{
+    return SetTimer(m_wnd, idTimer, uTimeout, nullptr) != 0;
+}
+
+void TextHost::TxKillTimer(UINT idTimer)
+{
+    KillTimer(m_wnd, idTimer);
+}
+
+void TextHost::TxScrollWindowEx(
+    INT dx, INT dy, LPCRECT lprcScroll, LPCRECT lprcClip, HRGN hrgnUpdate, LPRECT lprcUpdate, UINT fuScroll)
+{
+    ScrollWindowEx(m_wnd, dx, dy, lprcScroll, lprcClip, hrgnUpdate, lprcUpdate, fuScroll);
+}
+
+void TextHost::TxSetCapture(BOOL fCapture)
+{
+    if (fCapture) {
+        SetCapture(m_wnd);
+    } else {
+        ReleaseCapture();
+    }
+}
+
+void TextHost::TxSetFocus()
+{
+    SetFocus(m_wnd);
+}
+
+void TextHost::TxSetCursor(HCURSOR hcur, BOOL fText)
+{
+    SetCursor(hcur);
+}
+
+BOOL TextHost::TxScreenToClient(LPPOINT lppt)
+{
+    return ScreenToClient(m_wnd, lppt);
+}
+
+BOOL TextHost::TxClientToScreen(LPPOINT lppt)
+{
+    return ClientToScreen(m_wnd, lppt);
+}
+
+HRESULT TextHost::TxActivate(LONG* plOldState)
+{
+    return S_OK;
+}
+
+HRESULT TextHost::TxDeactivate(LONG lNewState)
+{
+    return S_OK;
+}
+
+HRESULT TextHost::TxGetClientRect(LPRECT prc)
+{
+    GetClientRect(m_wnd, prc);
+    return S_OK;
+}
+
+HRESULT TextHost::TxGetViewInset(LPRECT prc)
+{
+    // Note: HIMETRIC is used here (1px at 100% DPI = 2540 / 96)
+    constexpr auto horizontal_padding = 80;
+    constexpr auto vertical_padding = 13;
+    SetRect(prc, horizontal_padding, vertical_padding, horizontal_padding, vertical_padding);
+    return S_OK;
+}
+
+HRESULT TextHost::TxGetCharFormat(const CHARFORMATW** ppCF)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT TextHost::TxGetParaFormat(const PARAFORMAT** ppPF)
+{
+    return E_NOTIMPL;
+}
+
+COLORREF TextHost::TxGetSysColor(int nIndex)
+{
+    cui::colours::helper colour_helper(console_colours_client_id);
+
+    switch (nIndex) {
+    case COLOR_WINDOW:
+        return colour_helper.get_colour(cui::colours::colour_background);
+    case COLOR_WINDOWTEXT:
+        return colour_helper.get_colour(cui::colours::colour_text);
+    case COLOR_HIGHLIGHT:
+        return colour_helper.get_colour(GetFocus() == m_wnd ? cui::colours::colour_selection_background
+                                                            : cui::colours::colour_inactive_selection_background);
+    case COLOR_HIGHLIGHTTEXT:
+        return colour_helper.get_colour(
+            GetFocus() == m_wnd ? cui::colours::colour_selection_text : cui::colours::colour_inactive_selection_text);
+    }
+
+    return GetSysColor(nIndex);
+}
+
+HRESULT TextHost::TxGetBackStyle(TXTBACKSTYLE* pstyle)
+{
+    *pstyle = TXTBACK_TRANSPARENT;
+    return S_OK;
+}
+
+HRESULT TextHost::TxGetMaxLength(DWORD* plength)
+{
+    *plength = INFINITE;
+    return S_OK;
+}
+
+HRESULT TextHost::TxGetScrollBars(DWORD* pdwScrollBar)
+{
+    *pdwScrollBar = WS_VSCROLL | WS_HSCROLL | ES_AUTOHSCROLL | ES_AUTOVSCROLL;
+    return S_OK;
+}
+
+HRESULT TextHost::TxGetPasswordChar(TCHAR* pch)
+{
+    return S_FALSE;
+}
+
+HRESULT TextHost::TxGetAcceleratorPos(LONG* pcp)
+{
+    *pcp = -1;
+    return S_OK;
+}
+
+HRESULT TextHost::TxGetExtent(LPSIZEL lpExtent)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT TextHost::OnTxCharFormatChange(const CHARFORMATW* pcf)
+{
+    return S_OK;
+}
+
+HRESULT TextHost::OnTxParaFormatChange(const PARAFORMAT* ppf)
+{
+    return S_OK;
+}
+
+HRESULT TextHost::TxGetPropertyBits(DWORD dwMask, DWORD* pdwBits)
+{
+    const auto properties
+        = TXTBIT_ALLOWBEEP | TXTBIT_MULTILINE | TXTBIT_READONLY | TXTBIT_WORDWRAP | TXTBIT_DISABLEDRAG;
+
+    *pdwBits = properties & dwMask;
+    return S_OK;
+}
+
+HRESULT TextHost::TxNotify(DWORD iNotify, void* pv)
+{
+    return S_OK;
+}
+
+HIMC TextHost::TxImmGetContext()
+{
+    return ImmGetContext(m_wnd);
+}
+
+void TextHost::TxImmReleaseContext(HIMC himc)
+{
+    ImmReleaseContext(m_wnd, himc);
+}
+
+HRESULT TextHost::TxGetSelectionBarWidth(LONG* lSelBarWidth)
+{
+    *lSelBarWidth = 0;
+    return S_OK;
+}
+
+BOOL TextHost::TxIsDoubleClickPending()
+{
+    MSG msg{};
+    if (PeekMessage(&msg, m_wnd, WM_LBUTTONDBLCLK, WM_LBUTTONDBLCLK, PM_REMOVE)) {
+        return TRUE;
+    }
+    return FALSE;
+}
+
+HRESULT TextHost::TxGetWindow(HWND* phwnd)
+{
+    *phwnd = m_wnd;
+    return S_OK;
+}
+
+HRESULT TextHost::TxSetForegroundWindow()
+{
+    SetForegroundWindow(m_wnd);
+    return S_OK;
+}
+
+HPALETTE TextHost::TxGetPalette()
+{
+    return nullptr;
+}
+
+HRESULT TextHost::TxGetEastAsianFlags(LONG* pFlags)
+{
+    *pFlags = ES_NOIME;
+    return S_OK;
+}
+
+HCURSOR TextHost::TxSetCursor2(HCURSOR hcur, BOOL bText)
+{
+    return SetCursor(hcur);
+}
+
+void TextHost::TxFreeTextServicesNotification() {}
+
+HRESULT TextHost::TxGetEditStyle(DWORD dwItem, DWORD* pdwData)
+{
+    *pdwData = 0;
+    return S_OK;
+}
+
+HRESULT TextHost::TxGetWindowStyles(DWORD* pdwStyle, DWORD* pdwExStyle)
+{
+    *pdwStyle = static_cast<DWORD>(GetWindowLongPtr(m_wnd, GWL_STYLE));
+    *pdwExStyle = static_cast<DWORD>(GetWindowLongPtr(m_wnd, GWL_EXSTYLE));
+    return S_OK;
+}
+
+HRESULT TextHost::TxShowDropCaret(BOOL fShow, HDC hdc, LPCRECT prc)
+{
+    return S_OK;
+}
+
+HRESULT TextHost::TxDestroyCaret()
+{
+    return S_OK;
+}
+
+HRESULT TextHost::TxGetHorzExtent(LONG* plHorzExtent)
+{
+    *plHorzExtent = 0;
+    return E_NOTIMPL;
+}
+
+void TextHost::set_page_size(int bar, uint32_t page_size)
+{
+    auto& state = (bar == SB_HORZ) ? m_horizontal_scroll_bar_state : m_vertical_scroll_bar_state;
+
+    if (state.page_size == page_size)
+        return;
+
+    state.page_size = page_size;
+
+    if (!state.is_shown)
+        return;
+
+    SCROLLINFO si{
+        .cbSize = sizeof(si),
+        .fMask = SIF_PAGE,
+        .nPage = page_size,
+    };
+    SetScrollInfo(m_wnd, bar, &si, FALSE);
+}
+
+wil::com_ptr<TextHost> create_text_host(HWND hwnd, IID iid_itexthost, std::optional<IID> iid_itexthost2)
+{
+    return new TextHost(hwnd, iid_itexthost, iid_itexthost2);
+}
