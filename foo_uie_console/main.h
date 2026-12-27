@@ -2,26 +2,7 @@
 
 #define NOMINMAX
 
-#include <algorithm>
-#include <chrono>
-#include <deque>
-#include <locale>
-#include <mutex>
-#include <vector>
-
-#include <fmt/xchar.h>
-
-#include "../ui_helpers/stdafx.h"
-
-#include "../pfc/pfc.h"
-
-#include <windows.h>
-#include <commctrl.h>
-#include <windowsx.h>
-
-#include "../foobar2000/SDK/foobar2000.h"
-#include "../columns_ui-sdk/ui_extension.h"
-
+#include "text_host.h"
 #include "version.h"
 
 /**
@@ -45,6 +26,9 @@ enum class TimestampMode : int32_t {
     Time = 1,
     DateAndTime = 2,
 };
+
+constexpr auto MSG_UPDATE = WM_USER + 3;
+constexpr auto MSG_SYNC_SCROLL_POS = WM_USER + 4;
 
 class Message {
 public:
@@ -71,14 +55,21 @@ public:
         return ui_extension::type_panel;
     }
 
-    uie::container_window_v3_config get_window_config() override { return {L"{89A3759F-348A-4e3f-BF43-3D16BC059186}"}; }
+    uie::container_window_v3_config get_window_config() override
+    {
+        uie::container_window_v3_config config(L"{89A3759F-348A-4e3f-BF43-3D16BC059186}");
+        config.class_styles = CS_DBLCLKS;
+        config.class_cursor = nullptr;
+        config.use_transparent_background = false;
+        return config;
+    }
 
     void get_config(stream_writer* writer, abort_callback& abort) const override;
     void set_config(stream_reader* reader, t_size p_size, abort_callback& abort) override;
 
     void get_menu_items(uie::menu_hook_t& p_hook) override;
 
-    long get_edit_ex_styles() const;
+    long get_ex_styles() const;
     void update_content();
     void update_content_throttled() noexcept;
     EdgeStyle get_edge_style() const { return m_edge_style; }
@@ -92,21 +83,26 @@ protected:
     static void s_clear();
 
     LRESULT on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) override;
-    std::optional<LRESULT> handle_edit_message(WNDPROC wnd_proc, HWND wnd, UINT msg, WPARAM wp, LPARAM lp);
     void set_window_theme() const;
     void copy() const;
+    void initialize_text_services();
+    void update_text_services_char_format();
+    void set_page_size();
+    void sync_scroll_position();
 
     inline static std::mutex s_mutex;
-    inline static wil::unique_hfont s_font;
-    inline static wil::unique_hbrush s_background_brush;
     inline static std::deque<Message> s_messages;
     inline static std::vector<HWND> s_notify_list;
     inline static std::vector<service_ptr_t<ConsoleWindow>> s_windows;
 
-    HWND m_wnd_edit{};
+    wil::com_ptr<ITextServices> m_text_services;
+    PShutdownTextServices m_shutdown_text_services{};
+    wil::com_ptr<TextHost> m_text_host;
+    wil::unique_hmodule m_msftedit_module;
     std::chrono::steady_clock::time_point m_last_update_time_point;
     bool m_timer_active{};
     EdgeStyle m_edge_style{cfg_last_edge_style.get_value()};
     TimestampMode m_timestamp_mode{cfg_last_timestamp_mode.get_value()};
     bool m_hide_trailing_newline{cfg_last_hide_trailing_newline.get_value()};
+    RECT m_client_rect{};
 };
