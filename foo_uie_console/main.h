@@ -67,6 +67,7 @@ public:
     uie::container_window_v3_config get_window_config() override
     {
         uie::container_window_v3_config config(L"{89A3759F-348A-4e3f-BF43-3D16BC059186}");
+        config.window_styles |= WS_TABSTOP;
         config.class_styles = CS_DBLCLKS;
         config.class_cursor = nullptr;
         config.use_transparent_background = false;
