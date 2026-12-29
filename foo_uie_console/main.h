@@ -15,6 +15,7 @@ extern cfg_int cfg_last_edge_style;
 extern cfg_int cfg_last_timestamp_mode;
 extern cfg_bool cfg_last_hide_trailing_newline;
 extern cfg_bool cfg_last_use_word_wrap;
+extern cfg_bool cfg_last_use_transparent_background;
 
 enum class EdgeStyle : int32_t {
     None = 0,
@@ -80,6 +81,7 @@ public:
     TimestampMode get_timestamp_mode() const { return m_timestamp_mode; }
     void set_timestamp_mode(TimestampMode mode);
     void set_use_word_wrap(bool new_value);
+    void set_use_transparent_background(bool new_value);
 
 protected:
     static void s_clear();
@@ -87,7 +89,7 @@ protected:
     LRESULT on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) override;
     void set_window_theme() const;
     void copy() const;
-    void initialize_text_services();
+    void initialise_text_services();
     void update_text_services_word_wrap();
     void update_text_services_char_format();
     void set_page_size();
@@ -109,5 +111,7 @@ protected:
     TimestampMode m_timestamp_mode{cfg_last_timestamp_mode.get_value()};
     bool m_hide_trailing_newline{cfg_last_hide_trailing_newline.get_value()};
     bool m_use_word_wrap{cfg_last_use_word_wrap.get_value()};
+    bool m_use_transparent_background{cfg_last_use_transparent_background.get_value()};
     RECT m_client_rect{};
+    std::optional<cui::colours::helper> m_colours;
 };

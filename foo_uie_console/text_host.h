@@ -61,6 +61,7 @@ public:
 
     bool is_scroll_bar_shown(int bar) const;
     void set_use_word_wrap(bool word_wrap);
+    void set_use_transparent_background(bool transparent_background);
     void set_page_size(int bar, uint32_t page_size);
     void set_bottom_inset(int bottom_inset);
     void set_char_format(const CHARFORMAT2& char_format);
@@ -83,10 +84,12 @@ private:
     bool m_in_sync_scroll_pos{};
     bool m_use_word_wrap{true};
     int m_bottom_inset{};
+    bool m_use_transparent_background{};
     CHARFORMAT2 m_char_format{sizeof(CHARFORMAT2)};
     PARAFORMAT2 m_para_format{sizeof(PARAFORMAT2)};
     ScrollBarState m_horizontal_scroll_bar_state{};
     ScrollBarState m_vertical_scroll_bar_state{};
+    std::optional<cui::colours::helper> m_colours;
 };
 
 wil::com_ptr<TextHost> create_text_host(HWND hwnd, IID iid_itexthost, std::optional<IID> iid_itexthost2);

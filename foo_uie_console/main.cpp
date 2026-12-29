@@ -45,6 +45,9 @@ cfg_bool cfg_last_hide_trailing_newline(
 
 cfg_bool cfg_last_use_word_wrap({0x57f51ff5, 0x1891, 0x4847, {0xb9, 0xa9, 0xaa, 0x80, 0x53, 0xa9, 0xf6, 0x4c}}, true);
 
+cfg_bool cfg_last_use_transparent_background(
+    {0xc433fd1c, 0x2b8d, 0x4db5, {0xab, 0x83, 0xb2, 0xe2, 0x72, 0x2e, 0xc7, 0x24}}, false);
+
 constexpr auto major_config_version = 0;
 constexpr auto minor_config_version = 0;
 
@@ -98,6 +101,24 @@ void ConsoleWindow::set_use_word_wrap(bool new_value)
     m_use_word_wrap = new_value;
     cfg_last_use_word_wrap = new_value;
     update_text_services_word_wrap();
+}
+
+void ConsoleWindow::set_use_transparent_background(bool new_value)
+{
+    if (m_use_transparent_background == new_value)
+        return;
+
+    m_use_transparent_background = new_value;
+    cfg_last_use_transparent_background = new_value;
+
+    if (m_text_host)
+        m_text_host->set_use_transparent_background(m_use_transparent_background);
+
+    if (m_text_services)
+        LOG_IF_FAILED(m_text_services->OnTxPropertyBitsChange(TXTBIT_BACKSTYLECHANGE, TXTBIT_BACKSTYLECHANGE));
+
+    if (get_wnd())
+        RedrawWindow(get_wnd(), nullptr, nullptr, RDW_INVALIDATE);
 }
 
 void ConsoleWindow::update_text_services_word_wrap()
@@ -215,7 +236,7 @@ void ConsoleWindow::s_clear()
     }
 }
 
-void ConsoleWindow::initialize_text_services()
+void ConsoleWindow::initialise_text_services()
 {
     m_msftedit_module.reset(LoadLibraryEx(L"msftedit.dll", nullptr, LOAD_LIBRARY_SAFE_CURRENT_DIRS));
 
@@ -236,6 +257,7 @@ void ConsoleWindow::initialize_text_services()
     m_text_host = create_text_host(
         get_wnd(), *iid_itexthost, iid_itexthost2 ? std::make_optional(*iid_itexthost2) : std::nullopt);
     m_text_host->set_use_word_wrap(m_use_word_wrap);
+    m_text_host->set_use_transparent_background(m_use_transparent_background);
 
     wil::com_ptr<IUnknown> text_services;
 
@@ -251,6 +273,7 @@ void ConsoleWindow::initialize_text_services()
         return;
 
     LRESULT result{};
+    LOG_IF_FAILED(m_text_services->TxSendMessage(EM_SETEDITSTYLE, SES_EXTENDBACKCOLOR, SES_EXTENDBACKCOLOR, &result));
     LOG_IF_FAILED(m_text_services->TxSendMessage(EM_SETEDITSTYLEEX, SES_EX_NOACETATESELECTION | SES_EX_USEMOUSEWPARAM,
         SES_EX_NOACETATESELECTION | SES_EX_USEMOUSEWPARAM, &result));
 
@@ -369,6 +392,7 @@ void ConsoleWindow::get_config(stream_writer* writer, abort_callback& abort) con
     writer->write_lendian_t(static_cast<int32_t>(m_timestamp_mode), abort);
     writer->write_object_t(minor_config_version, abort);
     writer->write_object_t(m_use_word_wrap, abort);
+    writer->write_object_t(m_use_transparent_background, abort);
 }
 
 void ConsoleWindow::set_config(stream_reader* reader, t_size p_size, abort_callback& abort)
@@ -395,11 +419,11 @@ void ConsoleWindow::set_config(stream_reader* reader, t_size p_size, abort_callb
     } catch (const exception_io_data_truncation&) {
     }
 
-    if (!minor_config_version)
+    if (!minor_config_version || *minor_config_version < 0)
         return;
 
-    if (*minor_config_version >= 0)
-        m_use_word_wrap = reader->read_object_t<bool>(abort);
+    m_use_word_wrap = reader->read_object_t<bool>(abort);
+    m_use_transparent_background = reader->read_object_t<bool>(abort);
 }
 
 class TimestampModeMenuNode : public uie::menu_node_popup_t {
@@ -571,7 +595,7 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         const auto ex_styles = get_ex_styles();
         SetWindowLongPtr(wnd, GWL_EXSTYLE, ex_styles);
 
-        initialize_text_services();
+        initialise_text_services();
 
         GetClientRect(wnd, &m_client_rect);
         update_bottom_inset();
@@ -633,11 +657,17 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         auto dc = wil::BeginPaint(wnd, &ps);
         uih::BufferedDC buffered_dc(dc.get(), ps.rcPaint);
 
-        const auto _ = wil::SelectObject(buffered_dc.get(), GetStockObject(DC_BRUSH));
-        const cui::colours::helper colours(console_colours_client_id);
-        SetDCBrushColor(buffered_dc.get(), colours.get_colour(cui::colours::colour_background));
-        PatBlt(buffered_dc.get(), ps.rcPaint.left, ps.rcPaint.top, wil::rect_width(ps.rcPaint),
-            wil::rect_height(ps.rcPaint), PATCOPY);
+        if (m_use_transparent_background) {
+            uie::win32::paint_background_using_parent(wnd, buffered_dc.get(), false);
+        } else {
+            if (!m_colours)
+                m_colours.emplace(console_colours_client_id);
+
+            const auto _ = wil::SelectObject(buffered_dc.get(), GetStockObject(DC_BRUSH));
+            SetDCBrushColor(buffered_dc.get(), m_colours->get_colour(cui::colours::colour_background));
+            PatBlt(buffered_dc.get(), ps.rcPaint.left, ps.rcPaint.top, wil::rect_width(ps.rcPaint),
+                wil::rect_height(ps.rcPaint), PATCOPY);
+        }
 
         if (m_text_services) {
             RECTL rc_draw{m_client_rect.left, m_client_rect.top, m_client_rect.right, m_client_rect.bottom};
@@ -727,6 +757,10 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         menu.append_command(command_collector.add([this] { set_use_word_wrap(!m_use_word_wrap); }), L"Word wrap",
             {.is_checked = m_use_word_wrap});
 
+        menu.append_command(
+            command_collector.add([this] { set_use_transparent_background(!m_use_transparent_background); }),
+            L"Transparent background", {.is_checked = m_use_transparent_background});
+
         menu_helpers::win32_auto_mnemonics(menu.get());
 
         const auto cmd = menu.run(wnd, pt);
@@ -750,6 +784,7 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
             LOG_IF_FAILED(m_shutdown_text_services(m_text_services.detach()));
 
         m_text_host.reset();
+        m_colours.reset();
         return 0;
     }
 

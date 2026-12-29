@@ -212,18 +212,19 @@ HRESULT TextHost::TxGetParaFormat(const PARAFORMAT** ppPF)
 
 COLORREF TextHost::TxGetSysColor(int nIndex)
 {
-    cui::colours::helper colour_helper(console_colours_client_id);
+    if (!m_colours)
+        m_colours.emplace(console_colours_client_id);
 
     switch (nIndex) {
     case COLOR_WINDOW:
-        return colour_helper.get_colour(cui::colours::colour_background);
+        return m_colours->get_colour(cui::colours::colour_background);
     case COLOR_WINDOWTEXT:
-        return colour_helper.get_colour(cui::colours::colour_text);
+        return m_colours->get_colour(cui::colours::colour_text);
     case COLOR_HIGHLIGHT:
-        return colour_helper.get_colour(GetFocus() == m_wnd ? cui::colours::colour_selection_background
-                                                            : cui::colours::colour_inactive_selection_background);
+        return m_colours->get_colour(GetFocus() == m_wnd ? cui::colours::colour_selection_background
+                                                         : cui::colours::colour_inactive_selection_background);
     case COLOR_HIGHLIGHTTEXT:
-        return colour_helper.get_colour(
+        return m_colours->get_colour(
             GetFocus() == m_wnd ? cui::colours::colour_selection_text : cui::colours::colour_inactive_selection_text);
     }
 
@@ -232,7 +233,7 @@ COLORREF TextHost::TxGetSysColor(int nIndex)
 
 HRESULT TextHost::TxGetBackStyle(TXTBACKSTYLE* pstyle)
 {
-    *pstyle = TXTBACK_TRANSPARENT;
+    *pstyle = m_use_transparent_background ? TXTBACK_TRANSPARENT : TXTBACK_OPAQUE;
     return S_OK;
 }
 
@@ -381,6 +382,11 @@ bool TextHost::is_scroll_bar_shown(int bar) const
 void TextHost::set_use_word_wrap(bool word_wrap)
 {
     m_use_word_wrap = word_wrap;
+}
+
+void TextHost::set_use_transparent_background(bool transparent_background)
+{
+    m_use_transparent_background = transparent_background;
 }
 
 void TextHost::set_page_size(int bar, uint32_t page_size)
