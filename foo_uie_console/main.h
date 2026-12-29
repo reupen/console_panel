@@ -35,16 +35,10 @@ constexpr auto MSG_SCROLL_TO_END = WM_USER + 5;
 
 class Message {
 public:
-    uint64_t m_id{};
     std::chrono::system_clock::time_point m_timestamp;
     std::wstring m_message;
 
-    Message(uint64_t id, std::wstring message)
-        : m_id(id)
-        , m_timestamp(std::chrono::system_clock::now())
-        , m_message(std::move(message))
-    {
-    }
+    Message(std::wstring message) : m_timestamp(std::chrono::system_clock::now()), m_message(std::move(message)) {}
 };
 
 class ConsoleWindow : public uie::container_uie_window_v3 {
@@ -105,11 +99,10 @@ protected:
 
     inline static std::mutex s_mutex;
     inline static std::deque<Message> s_messages;
-    inline static uint64_t s_next_message_id{};
     inline static std::vector<HWND> s_notify_list;
     inline static std::vector<service_ptr_t<ConsoleWindow>> s_windows;
 
-    std::optional<uint64_t> m_last_processed_message_id{};
+    size_t m_num_processed_messages{};
     wil::com_ptr<ITextServices> m_text_services;
     PShutdownTextServices m_shutdown_text_services{};
     wil::com_ptr<TextHost> m_text_host;
