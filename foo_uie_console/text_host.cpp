@@ -79,7 +79,7 @@ BOOL TextHost::TxSetScrollRange(INT fnBar, LONG nMinPos, INT nMaxPos, BOOL fRedr
     si.fMask = SIF_RANGE | SIF_PAGE;
     si.nPage = state.page_size;
     si.nMin = nMinPos;
-    si.nMax = nMaxPos;
+    si.nMax = std::max(nMinPos, nMaxPos - 1l);
     SetScrollInfo(m_wnd, fnBar, &si, fRedraw);
 
     return TRUE;
@@ -194,19 +194,20 @@ HRESULT TextHost::TxGetViewInset(LPRECT prc)
 {
     // Note: HIMETRIC is used here (1px at 100% DPI = 2540 / 96)
     constexpr auto horizontal_padding = 80;
-    constexpr auto vertical_padding = 13;
-    SetRect(prc, horizontal_padding, vertical_padding, horizontal_padding, vertical_padding);
+    SetRect(prc, horizontal_padding, 0, horizontal_padding, m_use_word_wrap ? 0 : m_bottom_inset);
     return S_OK;
 }
 
 HRESULT TextHost::TxGetCharFormat(const CHARFORMATW** ppCF)
 {
-    return E_NOTIMPL;
+    *ppCF = &m_char_format;
+    return S_OK;
 }
 
 HRESULT TextHost::TxGetParaFormat(const PARAFORMAT** ppPF)
 {
-    return E_NOTIMPL;
+    *ppPF = &m_para_format;
+    return S_OK;
 }
 
 COLORREF TextHost::TxGetSysColor(int nIndex)
@@ -243,7 +244,7 @@ HRESULT TextHost::TxGetMaxLength(DWORD* plength)
 
 HRESULT TextHost::TxGetScrollBars(DWORD* pdwScrollBar)
 {
-    *pdwScrollBar = WS_VSCROLL | WS_HSCROLL | ES_AUTOVSCROLL;
+    *pdwScrollBar = WS_VSCROLL | ES_AUTOVSCROLL | WS_HSCROLL | (m_use_word_wrap ? 0 : ES_AUTOHSCROLL);
     return S_OK;
 }
 
@@ -275,8 +276,8 @@ HRESULT TextHost::OnTxParaFormatChange(const PARAFORMAT* ppf)
 
 HRESULT TextHost::TxGetPropertyBits(DWORD dwMask, DWORD* pdwBits)
 {
-    const auto properties
-        = TXTBIT_ALLOWBEEP | TXTBIT_MULTILINE | TXTBIT_READONLY | TXTBIT_WORDWRAP | TXTBIT_DISABLEDRAG;
+    const auto properties = TXTBIT_ALLOWBEEP | TXTBIT_MULTILINE | TXTBIT_READONLY
+        | (m_use_word_wrap ? TXTBIT_WORDWRAP : 0) | TXTBIT_DISABLEDRAG;
 
     *pdwBits = properties & dwMask;
     return S_OK;
@@ -377,6 +378,11 @@ bool TextHost::is_scroll_bar_shown(int bar) const
     return state.is_shown;
 }
 
+void TextHost::set_use_word_wrap(bool word_wrap)
+{
+    m_use_word_wrap = word_wrap;
+}
+
 void TextHost::set_page_size(int bar, uint32_t page_size)
 {
     auto& state = scroll_bar_state(bar);
@@ -395,6 +401,16 @@ void TextHost::set_page_size(int bar, uint32_t page_size)
         .nPage = page_size,
     };
     SetScrollInfo(m_wnd, bar, &si, FALSE);
+}
+
+void TextHost::set_bottom_inset(int bottom_inset)
+{
+    m_bottom_inset = bottom_inset;
+}
+
+void TextHost::set_char_format(const CHARFORMAT2& char_format)
+{
+    m_char_format = char_format;
 }
 
 wil::com_ptr<TextHost> create_text_host(HWND hwnd, IID iid_itexthost, std::optional<IID> iid_itexthost2)

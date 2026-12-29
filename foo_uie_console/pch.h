@@ -25,6 +25,7 @@
 #include <windowsx.h>
 #include <richedit.h>
 #include <textserv.h>
+#include <tom.h>
 
 #include <wil/com.h>
 #include <wil/win32_helpers.h>
