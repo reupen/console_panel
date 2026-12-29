@@ -7,7 +7,6 @@
 
 TextHost::TextHost(HWND wnd, IID iid_itexthost, std::optional<IID> iid_itexthost2)
     : m_wnd(wnd)
-    , m_ref_count(1)
     , m_iid_itexthost(iid_itexthost)
     , m_iid_itexthost2(iid_itexthost2)
 {
