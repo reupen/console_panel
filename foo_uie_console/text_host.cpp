@@ -308,7 +308,7 @@ HRESULT TextHost::TxGetSelectionBarWidth(LONG* lSelBarWidth)
 BOOL TextHost::TxIsDoubleClickPending()
 {
     MSG msg{};
-    if (PeekMessage(&msg, m_wnd, WM_LBUTTONDBLCLK, WM_LBUTTONDBLCLK, PM_REMOVE))
+    if (PeekMessage(&msg, m_wnd, WM_LBUTTONDBLCLK, WM_LBUTTONDBLCLK, PM_NOREMOVE | PM_NOYIELD))
         return TRUE;
 
     return FALSE;
