@@ -43,7 +43,10 @@ cfg_int cfg_last_timestamp_mode(GUID{0x83b57f5c, 0xa325, 0x49f5, {0x9f, 0x56, 0x
 cfg_bool cfg_last_hide_trailing_newline(
     {0x5db0b4d6, 0xf429, 0x4fc5, {0xb9, 0x1d, 0x29, 0x8e, 0xf3, 0x34, 0x75, 0x16}}, true);
 
-constexpr auto current_config_version = 0;
+cfg_bool cfg_last_use_word_wrap({0x57f51ff5, 0x1891, 0x4847, {0xb9, 0xa9, 0xaa, 0x80, 0x53, 0xa9, 0xf6, 0x4c}}, true);
+
+constexpr auto major_config_version = 0;
+constexpr auto minor_config_version = 0;
 
 void ConsoleWindow::s_update_all_fonts()
 {
@@ -85,6 +88,33 @@ void ConsoleWindow::set_timestamp_mode(TimestampMode mode)
     cfg_last_timestamp_mode = WI_EnumValue(mode);
     m_timestamp_mode = mode;
     update_content_throttled();
+}
+
+void ConsoleWindow::set_use_word_wrap(bool new_value)
+{
+    if (m_use_word_wrap == new_value)
+        return;
+
+    m_use_word_wrap = new_value;
+    cfg_last_use_word_wrap = new_value;
+    update_text_services_word_wrap();
+}
+
+void ConsoleWindow::update_text_services_word_wrap()
+{
+    if (!m_text_services || !m_text_host)
+        return;
+
+    RedrawWindow(get_wnd(), nullptr, nullptr, RDW_INVALIDATE);
+
+    m_text_host->set_use_word_wrap(m_use_word_wrap);
+
+    const auto flags = TXTBIT_SCROLLBARCHANGE | TXTBIT_VIEWINSETCHANGE;
+    LOG_IF_FAILED(m_text_services->OnTxPropertyBitsChange(
+        flags | TXTBIT_WORDWRAP, flags | (m_use_word_wrap ? TXTBIT_WORDWRAP : 0)));
+
+    set_page_size();
+    sync_scroll_position();
 }
 
 void ConsoleWindow::s_on_message_received(std::string_view text)
@@ -205,6 +235,7 @@ void ConsoleWindow::initialize_text_services()
 
     m_text_host = create_text_host(
         get_wnd(), *iid_itexthost, iid_itexthost2 ? std::make_optional(*iid_itexthost2) : std::nullopt);
+    m_text_host->set_use_word_wrap(m_use_word_wrap);
 
     wil::com_ptr<IUnknown> text_services;
 
@@ -220,18 +251,17 @@ void ConsoleWindow::initialize_text_services()
         return;
 
     LRESULT result{};
-    LOG_IF_FAILED(m_text_services->TxSendMessage(
-        EM_SETEDITSTYLEEX, SES_EX_NOACETATESELECTION, SES_EX_NOACETATESELECTION, &result));
-
-    LOG_IF_FAILED(m_text_services->OnTxInPlaceActivate(nullptr));
-    LOG_IF_FAILED(m_text_services->OnTxUIActivate());
+    LOG_IF_FAILED(m_text_services->TxSendMessage(EM_SETEDITSTYLEEX, SES_EX_NOACETATESELECTION | SES_EX_USEMOUSEWPARAM,
+        SES_EX_NOACETATESELECTION | SES_EX_USEMOUSEWPARAM, &result));
 
     update_text_services_char_format();
+
+    LOG_IF_FAILED(m_text_services->OnTxInPlaceActivate(nullptr));
 }
 
 void ConsoleWindow::update_text_services_char_format()
 {
-    if (!m_text_services)
+    if (!m_text_services || !m_text_host)
         return;
 
     CHARFORMAT2W cf{};
@@ -252,7 +282,8 @@ void ConsoleWindow::update_text_services_char_format()
     cf.yHeight
         = font ? std::lround(font->size() * 15.0f) : MulDiv(-log_font.lfHeight, 1440, uih::get_system_dpi_cached().cy);
 
-    LOG_IF_FAILED(m_text_services->TxSendMessage(EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf), nullptr));
+    m_text_host->set_char_format(cf);
+    LOG_IF_FAILED(m_text_services->OnTxPropertyBitsChange(TXTBIT_CHARFORMATCHANGE, TXTBIT_CHARFORMATCHANGE));
 }
 
 void ConsoleWindow::set_page_size()
@@ -301,12 +332,43 @@ void ConsoleWindow::sync_scroll_position()
     }
 }
 
+void ConsoleWindow::update_bottom_inset()
+{
+    if (!m_text_services || !m_text_host)
+        return;
+
+    try {
+        const auto text_document = m_text_services.query<ITextDocument2>();
+
+        wil::com_ptr<ITextRange2> range;
+        THROW_IF_FAILED(text_document->Range2(0, 0, &range));
+
+        constexpr long common_flags = tomStart | tomClientCoord | tomAllowOffClient | TA_LEFT;
+        long x{};
+        long top{};
+        long bottom{};
+
+        THROW_IF_FAILED(range->GetPoint(common_flags | TA_TOP, &x, &top));
+        THROW_IF_FAILED(range->GetPoint(common_flags | TA_BOTTOM, &x, &bottom));
+        const auto line_height = bottom - top;
+
+        const auto bottom_inset = line_height > 0
+            ? MulDiv(wil::rect_height(m_client_rect) % line_height, 2540, uih::get_system_dpi_cached().cy)
+            : 0;
+
+        m_text_host->set_bottom_inset(bottom_inset);
+    }
+    CATCH_LOG();
+}
+
 void ConsoleWindow::get_config(stream_writer* writer, abort_callback& abort) const
 {
-    writer->write_lendian_t(current_config_version, abort);
+    writer->write_lendian_t(major_config_version, abort);
     writer->write_lendian_t(static_cast<int32_t>(m_edge_style), abort);
     writer->write_object_t(m_hide_trailing_newline, abort);
     writer->write_lendian_t(static_cast<int32_t>(m_timestamp_mode), abort);
+    writer->write_object_t(minor_config_version, abort);
+    writer->write_object_t(m_use_word_wrap, abort);
 }
 
 void ConsoleWindow::set_config(stream_reader* reader, t_size p_size, abort_callback& abort)
@@ -318,8 +380,10 @@ void ConsoleWindow::set_config(stream_reader* reader, t_size p_size, abort_callb
         return;
     }
 
-    if (version > current_config_version)
+    if (version > major_config_version)
         return;
+
+    std::optional<int32_t> minor_config_version{};
 
     m_edge_style = static_cast<EdgeStyle>(reader->read_lendian_t<int32_t>(abort));
 
@@ -327,8 +391,15 @@ void ConsoleWindow::set_config(stream_reader* reader, t_size p_size, abort_callb
     try {
         m_hide_trailing_newline = reader->read_object_t<bool>(abort);
         m_timestamp_mode = static_cast<TimestampMode>(reader->read_lendian_t<int32_t>(abort));
+        minor_config_version = reader->read_object_t<int32_t>(abort);
     } catch (const exception_io_data_truncation&) {
     }
+
+    if (!minor_config_version)
+        return;
+
+    if (*minor_config_version >= 0)
+        m_use_word_wrap = reader->read_object_t<bool>(abort);
 }
 
 class TimestampModeMenuNode : public uie::menu_node_popup_t {
@@ -503,6 +574,7 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         initialize_text_services();
 
         GetClientRect(wnd, &m_client_rect);
+        update_bottom_inset();
 
         if (m_text_services) {
             LOG_IF_FAILED(m_text_services->OnTxPropertyBitsChange(
@@ -531,14 +603,15 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_SIZE: {
         GetClientRect(wnd, &m_client_rect);
+        update_bottom_inset();
 
         RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE);
 
         if (!m_text_services)
             return 0;
 
-        LOG_IF_FAILED(m_text_services->OnTxPropertyBitsChange(
-            TXTBIT_CLIENTRECTCHANGE | TXTBIT_EXTENTCHANGE, TXTBIT_CLIENTRECTCHANGE | TXTBIT_EXTENTCHANGE));
+        const auto flags = TXTBIT_CLIENTRECTCHANGE | TXTBIT_EXTENTCHANGE;
+        LOG_IF_FAILED(m_text_services->OnTxPropertyBitsChange(flags, flags));
 
         set_page_size();
         sync_scroll_position();
@@ -650,6 +723,9 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
             {.is_radio_checked = m_edge_style == EdgeStyle::Grey});
 
         menu.append_submenu(std::move(edge_style_submenu), L"Edge style");
+
+        menu.append_command(command_collector.add([this] { set_use_word_wrap(!m_use_word_wrap); }), L"Word wrap",
+            {.is_checked = m_use_word_wrap});
 
         menu_helpers::win32_auto_mnemonics(menu.get());
 

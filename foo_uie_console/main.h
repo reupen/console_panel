@@ -14,6 +14,7 @@ constexpr GUID window_id{0x3c85d0a9, 0x19d5, 0x4144, {0xbc, 0xc2, 0x94, 0x9a, 0x
 extern cfg_int cfg_last_edge_style;
 extern cfg_int cfg_last_timestamp_mode;
 extern cfg_bool cfg_last_hide_trailing_newline;
+extern cfg_bool cfg_last_use_word_wrap;
 
 enum class EdgeStyle : int32_t {
     None = 0,
@@ -78,6 +79,7 @@ public:
     void set_hide_trailing_newline(bool hide_trailing_newline);
     TimestampMode get_timestamp_mode() const { return m_timestamp_mode; }
     void set_timestamp_mode(TimestampMode mode);
+    void set_use_word_wrap(bool new_value);
 
 protected:
     static void s_clear();
@@ -86,9 +88,11 @@ protected:
     void set_window_theme() const;
     void copy() const;
     void initialize_text_services();
+    void update_text_services_word_wrap();
     void update_text_services_char_format();
     void set_page_size();
     void sync_scroll_position();
+    void update_bottom_inset();
 
     inline static std::mutex s_mutex;
     inline static std::deque<Message> s_messages;
@@ -104,5 +108,6 @@ protected:
     EdgeStyle m_edge_style{cfg_last_edge_style.get_value()};
     TimestampMode m_timestamp_mode{cfg_last_timestamp_mode.get_value()};
     bool m_hide_trailing_newline{cfg_last_hide_trailing_newline.get_value()};
+    bool m_use_word_wrap{cfg_last_use_word_wrap.get_value()};
     RECT m_client_rect{};
 };
