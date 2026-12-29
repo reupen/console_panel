@@ -31,9 +31,6 @@ DECLARE_COMPONENT_VERSION("Console panel", console_panel::version,
 constexpr auto CP_UTF16 = 1200;
 constexpr auto ID_TIMER = 667;
 
-/** \brief The maximum number of message we cache/display */
-constexpr t_size maximum_messages = 200;
-
 cfg_int cfg_last_edge_style(
     GUID{0x05550547, 0xbf98, 0x088c, {0xbe, 0x0e, 0x24, 0x95, 0xe4, 0x9b, 0x88, 0xc7}}, WI_EnumValue(EdgeStyle::None));
 
@@ -88,6 +85,10 @@ void ConsoleWindow::set_edge_style(EdgeStyle edge_style)
 
 void ConsoleWindow::set_timestamp_mode(TimestampMode mode)
 {
+    if (m_timestamp_mode == mode)
+        return;
+
+    m_last_processed_message_id.reset();
     cfg_last_timestamp_mode = WI_EnumValue(mode);
     m_timestamp_mode = mode;
     update_content_throttled();
@@ -174,10 +175,7 @@ void ConsoleWindow::s_on_message_received(std::string_view text)
 
     fixed_text.resize(trim_pos + 1);
 
-    s_messages.emplace_back(mmh::to_utf16(fixed_text));
-
-    if (s_messages.size() == maximum_messages)
-        s_messages.pop_front();
+    s_messages.emplace_back(s_next_message_id++, mmh::to_utf16(fixed_text));
 
     /** Post a notification to all instances of the panel to update their display */
     for (auto&& wnd : s_notify_list) {
@@ -225,15 +223,17 @@ void ConsoleWindow::copy() const
 
 void ConsoleWindow::s_clear()
 {
-    std::scoped_lock _(s_mutex);
+    {
+        std::scoped_lock _(s_mutex);
+        s_messages.clear();
+    }
 
-    /** Clear all messages */
-    s_messages.clear();
+    for (auto&& window : s_windows)
+        window->m_last_processed_message_id.reset();
 
     /** Post a notification to all instances of the panel to update their display */
-    for (auto&& wnd : s_notify_list) {
+    for (auto&& wnd : s_notify_list)
         PostMessage(wnd, MSG_UPDATE, 0, 0);
-    }
 }
 
 void ConsoleWindow::initialise_text_services()
@@ -279,7 +279,7 @@ void ConsoleWindow::initialise_text_services()
 
     update_text_services_char_format();
 
-    LOG_IF_FAILED(m_text_services->OnTxInPlaceActivate(nullptr));
+    LOG_IF_FAILED(m_text_services->OnTxInPlaceActivate(&m_client_rect));
 }
 
 void ConsoleWindow::update_text_services_char_format()
@@ -307,6 +307,24 @@ void ConsoleWindow::update_text_services_char_format()
 
     m_text_host->set_char_format(cf);
     LOG_IF_FAILED(m_text_services->OnTxPropertyBitsChange(TXTBIT_CHARFORMATCHANGE, TXTBIT_CHARFORMATCHANGE));
+}
+
+void ConsoleWindow::append_text_services_text(wil::zwstring_view text)
+{
+    THROW_IF_FAILED(m_text_services->OnTxPropertyBitsChange(TXTBIT_READONLY, 0));
+
+    const auto _ = wil::scope_exit(
+        [&] { LOG_IF_FAILED(m_text_services->OnTxPropertyBitsChange(TXTBIT_READONLY, TXTBIT_READONLY)); });
+
+    auto text_document_2 = m_text_services.query<ITextDocument2>();
+
+    wil::com_ptr<ITextRange2> range;
+    THROW_IF_FAILED(text_document_2->Range2(0, 0, &range));
+
+    THROW_IF_FAILED(range->EndOf(tomStory, tomMove, nullptr));
+
+    const auto bstr = wil::make_bstr(text.c_str());
+    THROW_IF_FAILED(range->SetText(bstr.get()));
 }
 
 void ConsoleWindow::set_page_size()
@@ -518,6 +536,8 @@ void ConsoleWindow::update_content()
     if (!m_text_services)
         return;
 
+    const auto _scope_exit = wil::scope_exit([this] { m_last_update_time_point = std::chrono::steady_clock::now(); });
+
     const std::locale locale("");
 
     std::scoped_lock _(s_mutex);
@@ -529,7 +549,15 @@ void ConsoleWindow::update_content()
     if (m_timestamp_mode != TimestampMode::None)
         _tzset();
 
+    auto should_append_newline = m_last_processed_message_id.has_value();
+
     for (auto iter = s_messages.begin(); iter != s_messages.end(); ++iter) {
+        if (m_last_processed_message_id && iter->m_id <= *m_last_processed_message_id)
+            continue;
+
+        if (should_append_newline)
+            buffer.append(L"\r\n"sv);
+
         const auto timestamp_time_t = std::chrono::system_clock::to_time_t(iter->m_timestamp);
         const auto localtime_result = localtime_s(&local_time, &timestamp_time_t);
 
@@ -540,20 +568,29 @@ void ConsoleWindow::update_content()
         else
             fmt::format_to(std::back_inserter(buffer), locale, L"[{:L%X}] {}", local_time, iter->m_message);
 
-        if (std::next(iter) != s_messages.end())
-            buffer.append(L"\r\n"sv);
+        should_append_newline = true;
     }
 
-    SETTEXTEX st{};
-    st.flags = ST_DEFAULT | ST_UNICODE;
-    st.codepage = CP_UTF16;
+    if (m_last_processed_message_id && buffer.empty())
+        return;
 
-    LOG_IF_FAILED(m_text_services->TxSendMessage(
-        EM_SETTEXTEX, reinterpret_cast<WPARAM>(&st), reinterpret_cast<LPARAM>(buffer.c_str()), nullptr));
+    if (m_last_processed_message_id) {
+        try {
+            append_text_services_text(buffer);
+        } catch (...) {
+            LOG_CAUGHT_EXCEPTION();
+            m_last_processed_message_id.reset();
+            return;
+        }
+    } else {
+        if (FAILED(LOG_IF_FAILED(m_text_services->TxSetText(buffer.c_str()))))
+            return;
+    }
 
-    LOG_IF_FAILED(m_text_services->TxSendMessage(WM_VSCROLL, SB_BOTTOM, 0, nullptr));
+    if (!s_messages.empty())
+        m_last_processed_message_id = s_messages.back().m_id;
 
-    m_last_update_time_point = std::chrono::steady_clock::now();
+    PostMessage(get_wnd(), MSG_SCROLL_TO_END, 0, 0);
 }
 
 void ConsoleWindow::update_content_throttled() noexcept
@@ -595,9 +632,9 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         const auto ex_styles = get_ex_styles();
         SetWindowLongPtr(wnd, GWL_EXSTYLE, ex_styles);
 
-        initialise_text_services();
-
         GetClientRect(wnd, &m_client_rect);
+
+        initialise_text_services();
         update_bottom_inset();
 
         if (m_text_services) {
@@ -624,6 +661,10 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case MSG_SYNC_SCROLL_POS:
         sync_scroll_position();
+        return 0;
+    case MSG_SCROLL_TO_END:
+        if (m_text_services)
+            LOG_IF_FAILED(m_text_services->TxSendMessage(WM_VSCROLL, SB_BOTTOM, 0, nullptr));
         return 0;
     case WM_SIZE: {
         GetClientRect(wnd, &m_client_rect);
