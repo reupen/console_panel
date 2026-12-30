@@ -7,7 +7,6 @@
 
 TextHost::TextHost(HWND wnd, IID iid_itexthost, std::optional<IID> iid_itexthost2)
     : m_wnd(wnd)
-    , m_ref_count(1)
     , m_iid_itexthost(iid_itexthost)
     , m_iid_itexthost2(iid_itexthost2)
 {
@@ -308,7 +307,7 @@ HRESULT TextHost::TxGetSelectionBarWidth(LONG* lSelBarWidth)
 BOOL TextHost::TxIsDoubleClickPending()
 {
     MSG msg{};
-    if (PeekMessage(&msg, m_wnd, WM_LBUTTONDBLCLK, WM_LBUTTONDBLCLK, PM_REMOVE))
+    if (PeekMessage(&msg, m_wnd, WM_LBUTTONDBLCLK, WM_LBUTTONDBLCLK, PM_NOREMOVE | PM_NOYIELD))
         return TRUE;
 
     return FALSE;

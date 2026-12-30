@@ -88,7 +88,7 @@ void ConsoleWindow::set_timestamp_mode(TimestampMode mode)
     if (m_timestamp_mode == mode)
         return;
 
-    m_last_processed_message_id.reset();
+    m_num_processed_messages = 0;
     cfg_last_timestamp_mode = WI_EnumValue(mode);
     m_timestamp_mode = mode;
     update_content_throttled();
@@ -175,7 +175,7 @@ void ConsoleWindow::s_on_message_received(std::string_view text)
 
     fixed_text.resize(trim_pos + 1);
 
-    s_messages.emplace_back(s_next_message_id++, mmh::to_utf16(fixed_text));
+    s_messages.emplace_back(mmh::to_utf16(fixed_text));
 
     /** Post a notification to all instances of the panel to update their display */
     for (auto&& wnd : s_notify_list) {
@@ -229,7 +229,7 @@ void ConsoleWindow::s_clear()
     }
 
     for (auto&& window : s_windows)
-        window->m_last_processed_message_id.reset();
+        window->m_num_processed_messages = 0;
 
     /** Post a notification to all instances of the panel to update their display */
     for (auto&& wnd : s_notify_list)
@@ -549,37 +549,34 @@ void ConsoleWindow::update_content()
     if (m_timestamp_mode != TimestampMode::None)
         _tzset();
 
-    auto should_append_newline = m_last_processed_message_id.has_value();
+    auto should_append_newline = m_num_processed_messages > 0;
 
-    for (auto iter = s_messages.begin(); iter != s_messages.end(); ++iter) {
-        if (m_last_processed_message_id && iter->m_id <= *m_last_processed_message_id)
-            continue;
-
+    for (const auto& message : s_messages | std::views::drop(m_num_processed_messages)) {
         if (should_append_newline)
             buffer.append(L"\r\n"sv);
 
-        const auto timestamp_time_t = std::chrono::system_clock::to_time_t(iter->m_timestamp);
+        const auto timestamp_time_t = std::chrono::system_clock::to_time_t(message.m_timestamp);
         const auto localtime_result = localtime_s(&local_time, &timestamp_time_t);
 
         if (localtime_result != 0 || m_timestamp_mode == TimestampMode::None)
-            buffer.append(iter->m_message);
+            buffer.append(message.m_message);
         else if (m_timestamp_mode == TimestampMode::DateAndTime)
-            fmt::format_to(std::back_inserter(buffer), locale, L"[{:L%c}] {}", local_time, iter->m_message);
+            fmt::format_to(std::back_inserter(buffer), locale, L"[{:L%c}] {}", local_time, message.m_message);
         else
-            fmt::format_to(std::back_inserter(buffer), locale, L"[{:L%X}] {}", local_time, iter->m_message);
+            fmt::format_to(std::back_inserter(buffer), locale, L"[{:L%X}] {}", local_time, message.m_message);
 
         should_append_newline = true;
     }
 
-    if (m_last_processed_message_id && buffer.empty())
-        return;
+    if (m_num_processed_messages > 0) {
+        if (buffer.empty())
+            return;
 
-    if (m_last_processed_message_id) {
         try {
             append_text_services_text(buffer);
         } catch (...) {
             LOG_CAUGHT_EXCEPTION();
-            m_last_processed_message_id.reset();
+            m_num_processed_messages = 0;
             return;
         }
     } else {
@@ -588,7 +585,7 @@ void ConsoleWindow::update_content()
     }
 
     if (!s_messages.empty())
-        m_last_processed_message_id = s_messages.back().m_id;
+        m_num_processed_messages = s_messages.size();
 
     PostMessage(get_wnd(), MSG_SCROLL_TO_END, 0, 0);
 }
@@ -826,6 +823,9 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 
         m_text_host.reset();
         m_colours.reset();
+        m_num_processed_messages = 0;
+        m_timer_active = false;
+        m_last_update_time_point = {};
         return 0;
     }
 
