@@ -667,7 +667,7 @@ LRESULT ConsoleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         GetClientRect(wnd, &m_client_rect);
         update_bottom_inset();
 
-        RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE);
+        RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
 
         if (!m_text_services)
             return 0;
