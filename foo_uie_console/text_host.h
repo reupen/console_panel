@@ -70,6 +70,7 @@ private:
     struct ScrollBarState {
         bool is_shown{};
         uint32_t page_size{};
+        bool is_page_size_synced{true};
     };
 
     auto& scroll_bar_state(this auto& self, int bar) noexcept
@@ -77,11 +78,14 @@ private:
         return bar == SB_HORZ ? self.m_horizontal_scroll_bar_state : self.m_vertical_scroll_bar_state;
     }
 
+    void sync_page_size(int bar);
+
     HWND m_wnd{};
     std::atomic<uint32_t> m_ref_count{};
     IID m_iid_itexthost{};
     std::optional<IID> m_iid_itexthost2{};
     bool m_in_sync_scroll_pos{};
+    int m_show_scroll_bar_current_call_count{};
     bool m_use_word_wrap{true};
     int m_bottom_inset{};
     bool m_use_transparent_background{};

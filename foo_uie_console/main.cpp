@@ -350,9 +350,6 @@ void ConsoleWindow::sync_scroll_position()
     const auto is_horizontal_shown = m_text_host->is_scroll_bar_shown(SB_HORZ);
     const auto is_vertical_shown = m_text_host->is_scroll_bar_shown(SB_VERT);
 
-    if (!is_horizontal_shown && !is_vertical_shown)
-        return;
-
     SCROLLINFO horz_si{sizeof(horz_si), SIF_POS};
     SCROLLINFO vert_si{sizeof(vert_si), SIF_POS};
 
