@@ -193,7 +193,8 @@ HRESULT TextHost::TxGetViewInset(LPRECT prc)
 {
     // Note: HIMETRIC is used here (1px at 100% DPI = 2540 / 96)
     constexpr auto horizontal_padding = 80;
-    SetRect(prc, horizontal_padding, 0, horizontal_padding, m_use_word_wrap ? 0 : m_bottom_inset);
+    SetRect(
+        prc, horizontal_padding, 0, horizontal_padding, m_horizontal_scroll_bar_state.is_shown ? m_bottom_inset : 0);
     return S_OK;
 }
 
