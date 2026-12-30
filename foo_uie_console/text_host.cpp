@@ -51,7 +51,9 @@ INT TextHost::TxReleaseDC(HDC hdc)
 
 BOOL TextHost::TxShowScrollBar(INT fnBar, BOOL fShow)
 {
+    ++m_show_scroll_bar_current_call_count;
     const auto result = ShowScrollBar(m_wnd, fnBar, fShow);
+    --m_show_scroll_bar_current_call_count;
 
     if (result) {
         if (fnBar == SB_VERT || fnBar == SB_BOTH)
@@ -60,6 +62,9 @@ BOOL TextHost::TxShowScrollBar(INT fnBar, BOOL fShow)
         if (fnBar == SB_HORZ || fnBar == SB_BOTH)
             scroll_bar_state(SB_HORZ).is_shown = fShow;
     }
+
+    sync_page_size(SB_VERT);
+    sync_page_size(SB_HORZ);
 
     return result;
 }
@@ -80,6 +85,8 @@ BOOL TextHost::TxSetScrollRange(INT fnBar, LONG nMinPos, INT nMaxPos, BOOL fRedr
     si.nMin = nMinPos;
     si.nMax = std::max(nMinPos, nMaxPos - 1l);
     SetScrollInfo(m_wnd, fnBar, &si, fRedraw);
+
+    state.is_page_size_synced = true;
 
     return TRUE;
 }
@@ -397,16 +404,9 @@ void TextHost::set_page_size(int bar, uint32_t page_size)
         return;
 
     state.page_size = page_size;
+    state.is_page_size_synced = false;
 
-    if (!state.is_shown)
-        return;
-
-    SCROLLINFO si{
-        .cbSize = sizeof(si),
-        .fMask = SIF_PAGE,
-        .nPage = page_size,
-    };
-    SetScrollInfo(m_wnd, bar, &si, FALSE);
+    sync_page_size(bar);
 }
 
 void TextHost::set_bottom_inset(int bottom_inset)
@@ -417,6 +417,23 @@ void TextHost::set_bottom_inset(int bottom_inset)
 void TextHost::set_char_format(const CHARFORMAT2& char_format)
 {
     m_char_format = char_format;
+}
+
+void TextHost::sync_page_size(int bar)
+{
+    auto& state = scroll_bar_state(bar);
+
+    if (!state.is_shown || m_show_scroll_bar_current_call_count > 0 || state.is_page_size_synced)
+        return;
+
+    SCROLLINFO si{
+        .cbSize = sizeof(si),
+        .fMask = SIF_PAGE,
+        .nPage = state.page_size,
+    };
+    SetScrollInfo(m_wnd, bar, &si, FALSE);
+
+    state.is_page_size_synced = true;
 }
 
 wil::com_ptr<TextHost> create_text_host(HWND hwnd, IID iid_itexthost, std::optional<IID> iid_itexthost2)
